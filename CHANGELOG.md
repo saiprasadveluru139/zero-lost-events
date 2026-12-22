@@ -4,6 +4,33 @@ All notable changes to this project are documented in this file.
 The format is based on Keep a Changelog, and this project adheres to
 Semantic Versioning.
 
+## [0.1.1] - 2026-12-22
+
+### Fixed
+
+- Compose environment alignment with the component services' actual
+  configuration contracts (found by reading each component's main):
+  - `store-and-forward` now also receives the exact names its service
+    main reads — `PRIMARY_BOOTSTRAP_SERVERS`,
+    `SECONDARY_BOOTSTRAP_SERVERS`, and `EVENT_TOPIC_NAME` — alongside
+    the existing `*_KAFKA_BOOTSTRAP_SERVERS` / `TOPIC_NAME` aliases.
+  - Both idempotent-consumer profiles now receive the full `KIC_*` set
+    the consumer's service main requires — `KIC_BOOTSTRAP_SERVERS`,
+    `KIC_JDBC_URL`, `KIC_JDBC_USERNAME`, `KIC_JDBC_PASSWORD`,
+    `KIC_STREAMS` — plus `KIC_PROFILE_NAME` and the cluster aliases
+    (`KIC_LOCAL_CLUSTER_ALIAS` / `KIC_REMOTE_CLUSTER_ALIAS` set to the
+    MirrorMaker 2 cluster names), so profile A subscribes to
+    `transactions` + `secondary.transactions` and profile B to
+    `transactions` + `primary.transactions`. Previously neither consumer
+    service received any `KIC_*` variable and both would have failed to
+    start as shipped.
+- The `event-reconciliation` service no longer forces a default window
+  ending 2027-01-01 (which the engine would always defer as not yet
+  closed). The window variables are now optional pass-throughs: unset,
+  the live reconciliation runnable (kafka-event-reconciliation 0.1.1)
+  derives the window from the stored events for the stream; set both
+  bounds to reconcile one fixed window.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added

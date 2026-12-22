@@ -185,6 +185,11 @@ services:
       EVENT_STORE_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
       PRIMARY_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
       SECONDARY_JDBC_URL: jdbc:postgresql://postgres-secondary:5432/${SECONDARY_DATABASE_NAME:-event_store_secondary}
+      # Exact names the store-and-forward service main reads (in addition
+      # to the PRIMARY_KAFKA_BOOTSTRAP_SERVERS-style aliases above).
+      PRIMARY_BOOTSTRAP_SERVERS: kafka-primary:9092
+      SECONDARY_BOOTSTRAP_SERVERS: kafka-secondary:9092
+      EVENT_TOPIC_NAME: ${TRANSACTIONS_TOPIC:-transactions}
       SYNTHETIC_EVENT_COUNT: ${DEMO_TRANSACTION_COUNT:-10000}
       EVENT_COUNT: ${DEMO_TRANSACTION_COUNT:-10000}
       TRANSACTION_COUNT: ${DEMO_TRANSACTION_COUNT:-10000}
@@ -215,6 +220,18 @@ services:
       INBOX_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
       KAFKA_BOOTSTRAP_SERVERS: kafka-primary:9092
       LOCAL_KAFKA_BOOTSTRAP_SERVERS: kafka-primary:9092
+      # The exact KIC_* names the idempotent consumer's service main reads.
+      # The cluster aliases are the MirrorMaker 2 cluster names: profile A
+      # sits on the primary cluster, so its remote copies of the stream
+      # arrive as `secondary.<stream>`.
+      KIC_BOOTSTRAP_SERVERS: kafka-primary:9092
+      KIC_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
+      KIC_JDBC_USERNAME: ${POSTGRES_USERNAME:-zero_lost_events}
+      KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:<redacted>}
+      KIC_STREAMS: ${TRANSACTIONS_TOPIC:-transactions}
+      KIC_PROFILE_NAME: profile-a
+      KIC_LOCAL_CLUSTER_ALIAS: primary
+      KIC_REMOTE_CLUSTER_ALIAS: secondary
       CONSUMER_PROFILE: A
       PROFILE: A
       CONSUMER_TOPICS: ${TRANSACTIONS_TOPIC:-transactions},secondary.${TRANSACTIONS_TOPIC:-transactions}
@@ -242,6 +259,17 @@ services:
       INBOX_JDBC_URL: jdbc:postgresql://postgres-secondary:5432/${SECONDARY_DATABASE_NAME:-event_store_secondary}
       KAFKA_BOOTSTRAP_SERVERS: kafka-secondary:9092
       LOCAL_KAFKA_BOOTSTRAP_SERVERS: kafka-secondary:9092
+      # The exact KIC_* names the idempotent consumer's service main reads.
+      # Profile B sits on the secondary cluster, so its remote copies of
+      # the stream arrive as `primary.<stream>`.
+      KIC_BOOTSTRAP_SERVERS: kafka-secondary:9092
+      KIC_JDBC_URL: jdbc:postgresql://postgres-secondary:5432/${SECONDARY_DATABASE_NAME:-event_store_secondary}
+      KIC_JDBC_USERNAME: ${POSTGRES_USERNAME:-zero_lost_events}
+      KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:<redacted>}
+      KIC_STREAMS: ${TRANSACTIONS_TOPIC:-transactions}
+      KIC_PROFILE_NAME: profile-b
+      KIC_LOCAL_CLUSTER_ALIAS: secondary
+      KIC_REMOTE_CLUSTER_ALIAS: primary
       CONSUMER_PROFILE: B
       PROFILE: B
       CONSUMER_TOPICS: ${TRANSACTIONS_TOPIC:-transactions},primary.${TRANSACTIONS_TOPIC:-transactions}
@@ -269,10 +297,15 @@ services:
       EVENT_STORE_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
       INBOX_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
       SECONDARY_JDBC_URL: jdbc:postgresql://postgres-secondary:5432/${SECONDARY_DATABASE_NAME:-event_store_secondary}
-      RECONCILIATION_WINDOW_START: ${RECONCILIATION_WINDOW_START:-2026-01-01T00:00:00Z}
-      WINDOW_START: ${RECONCILIATION_WINDOW_START:-2026-01-01T00:00:00Z}
-      RECONCILIATION_WINDOW_END: ${RECONCILIATION_WINDOW_END:-2027-01-01T00:00:00Z}
-      WINDOW_END: ${RECONCILIATION_WINDOW_END:-2027-01-01T00:00:00Z}
+      # Optional explicit window. Left blank by default: the live
+      # reconciliation runnable then derives the window from the stored
+      # events for the stream, so the window always covers the run's data
+      # and is closed by run time. Set both bounds (ISO-8601 instants) to
+      # reconcile one fixed window instead.
+      RECONCILIATION_WINDOW_START: ${RECONCILIATION_WINDOW_START:-}
+      WINDOW_START: ${WINDOW_START:-}
+      RECONCILIATION_WINDOW_END: ${RECONCILIATION_WINDOW_END:-}
+      WINDOW_END: ${WINDOW_END:-}
       EXPECTED_EVENTS_MANIFEST_FILE_PATH: /demo-data/expected-events-manifest.jsonl
       MANIFEST_FILE_PATH: /demo-data/expected-events-manifest.jsonl
       EXCEPTIONS_OUTPUT_FILE_PATH: /demo-data/reconciliation-exceptions.json
