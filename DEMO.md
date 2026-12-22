@@ -165,6 +165,13 @@ ran — they are read from the run, not from this document).
   printed output. If reconciliation's output cannot be parsed, the
   verdict tool exits with code 2 and says so — there is no path in this
   repository that prints PASS by assumption.
+- Reconciliation's proof of application is a row the consumer itself
+  wrote: since kafka-idempotent-consumer 0.1.3, every applied effect
+  records an `APPLIED` row in `reconciliation_event_outcomes`, in the
+  same transaction as the idempotency claim and the effect. An event
+  with no row was genuinely never applied — that is what "missing"
+  means here — and a row whose processing count is above one is what
+  "duplicated in effect" counts.
 - A FAIL is a real result, not a script error: it means reconciliation
   found events unaccounted for, and step 7 exists to help a human work
   through exactly those exceptions.

@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 The format is based on Keep a Changelog, and this project adheres to
 Semantic Versioning.
 
+## [0.1.3] - 2026-12-22
+
+### Changed
+
+- Demo-stack alignment with kafka-idempotent-consumer 0.1.3, which
+  records reconciliation outcomes. Both consumer services in the Compose
+  file now set `KIC_RECONCILIATION_OUTCOME_ENABLED: "true"` and
+  `KIC_RECONCILIATION_OUTCOME_TABLE: reconciliation_event_outcomes`:
+  every effect a consumer applies also writes its `APPLIED` row into
+  that table in the profile's own database, in the same transaction as
+  the idempotency claim and the effect. Previously nothing in the stack
+  wrote `reconciliation_event_outcomes`, so reconciliation (demo step 6)
+  reported every consumed event as missing downstream; the consumers
+  now produce the inbox rows the reconciliation service reads. DEMO.md
+  step 6 documents what the rows mean for the verdict.
+
 ## [0.1.2] - 2026-12-22
 
 ### Added

@@ -229,6 +229,12 @@ services:
       KIC_JDBC_USERNAME: ${POSTGRES_USERNAME:-zero_lost_events}
       KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-zero_lost_events_demo_password}
       KIC_STREAMS: ${TRANSACTIONS_TOPIC:-transactions}
+      # Outcome recording (consumer 0.1.3+): each applied effect also writes
+      # its APPLIED row into reconciliation_event_outcomes in this profile's
+      # database — the inbox table the event-reconciliation service reads in
+      # demo step 6. Same database as the claim table, same transaction.
+      KIC_RECONCILIATION_OUTCOME_ENABLED: "true"
+      KIC_RECONCILIATION_OUTCOME_TABLE: reconciliation_event_outcomes
       KIC_PROFILE_NAME: profile-a
       KIC_LOCAL_CLUSTER_ALIAS: primary
       KIC_REMOTE_CLUSTER_ALIAS: secondary
@@ -267,6 +273,12 @@ services:
       KIC_JDBC_USERNAME: ${POSTGRES_USERNAME:-zero_lost_events}
       KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-zero_lost_events_demo_password}
       KIC_STREAMS: ${TRANSACTIONS_TOPIC:-transactions}
+      # Outcome recording (consumer 0.1.3+): each applied effect also writes
+      # its APPLIED row into reconciliation_event_outcomes in this profile's
+      # database — the inbox table the event-reconciliation service reads in
+      # demo step 6. Same database as the claim table, same transaction.
+      KIC_RECONCILIATION_OUTCOME_ENABLED: "true"
+      KIC_RECONCILIATION_OUTCOME_TABLE: reconciliation_event_outcomes
       KIC_PROFILE_NAME: profile-b
       KIC_LOCAL_CLUSTER_ALIAS: secondary
       KIC_REMOTE_CLUSTER_ALIAS: primary
