@@ -227,7 +227,7 @@ services:
       KIC_BOOTSTRAP_SERVERS: kafka-primary:9092
       KIC_JDBC_URL: jdbc:postgresql://postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
       KIC_JDBC_USERNAME: ${POSTGRES_USERNAME:-zero_lost_events}
-      KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:<redacted>}
+      KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-zero_lost_events_demo_password}
       KIC_STREAMS: ${TRANSACTIONS_TOPIC:-transactions}
       KIC_PROFILE_NAME: profile-a
       KIC_LOCAL_CLUSTER_ALIAS: primary
@@ -265,7 +265,7 @@ services:
       KIC_BOOTSTRAP_SERVERS: kafka-secondary:9092
       KIC_JDBC_URL: jdbc:postgresql://postgres-secondary:5432/${SECONDARY_DATABASE_NAME:-event_store_secondary}
       KIC_JDBC_USERNAME: ${POSTGRES_USERNAME:-zero_lost_events}
-      KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:<redacted>}
+      KIC_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-zero_lost_events_demo_password}
       KIC_STREAMS: ${TRANSACTIONS_TOPIC:-transactions}
       KIC_PROFILE_NAME: profile-b
       KIC_LOCAL_CLUSTER_ALIAS: secondary

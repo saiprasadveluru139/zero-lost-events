@@ -24,6 +24,10 @@ Semantic Versioning.
     `transactions` + `primary.transactions`. Previously neither consumer
     service received any `KIC_*` variable and both would have failed to
     start as shipped.
+- The `KIC_JDBC_PASSWORD` interpolation as first committed carried a
+  malformed default (`${POSTGRES_PASSWORD:<redacted>}`) that
+  `docker compose config` rejected; corrected to the same
+  `zero_lost_events_demo_password` default used by the other services.
 - The `event-reconciliation` service no longer forces a default window
   ending 2027-01-01 (which the engine would always defer as not yet
   closed). The window variables are now optional pass-throughs: unset,
