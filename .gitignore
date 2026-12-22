@@ -1,0 +1,6 @@
+.env
+demo-data/
+__pycache__/
+*.pyc
+.idea/
+.vscode/
