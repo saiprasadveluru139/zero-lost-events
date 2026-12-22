@@ -10,8 +10,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "load_generator"))
 
 from generate_load import (  # noqa: E402
+    build_transaction_record,
     count_events_per_account,
     generate_transaction_events,
+    insert_transaction_records,
     write_expected_events_manifest,
 )
 
@@ -74,6 +76,90 @@ class ManifestTests(unittest.TestCase):
             self.assertEqual(summary_on_disk, summary)
             self.assertEqual(summary["event_count_per_account"], count_events_per_account(events))
             self.assertEqual(sum(summary["event_count_per_account"].values()), 400)
+
+
+class FakeCursor:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql):
+        self.connection.executed_sql.append(sql)
+
+    def executemany(self, sql, parameter_rows):
+        self.connection.executemany_calls.append((sql, list(parameter_rows)))
+
+
+class FakeConnection:
+    def __init__(self, database_url):
+        self.database_url = database_url
+        self.executed_sql = []
+        self.executemany_calls = []
+        self.committed = False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def cursor(self):
+        return FakeCursor(self)
+
+    def commit(self):
+        self.committed = True
+
+
+class TransactionRecordTests(unittest.TestCase):
+    def test_record_mapping_matches_the_reconciliation_schema(self):
+        from datetime import datetime, timezone
+        from decimal import Decimal
+
+        events = generate_transaction_events(seed=42, transaction_count=10, account_count=5)
+        for event in events:
+            record = build_transaction_record(event)
+            self.assertEqual(record["transaction_id"], "txn-" + event["event_id"])
+            self.assertEqual(record["event_id"], event["event_id"])
+            self.assertEqual(record["group_key"], event["account_id"])
+            self.assertEqual(
+                record["transaction_time"],
+                datetime.strptime(event["event_timestamp"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc),
+            )
+            self.assertEqual(record["amount"], Decimal(event["amount_cents"]).scaleb(-2))
+
+    def test_record_mapping_is_deterministic(self):
+        first = [build_transaction_record(e) for e in generate_transaction_events(seed=7, transaction_count=50, account_count=4)]
+        second = [build_transaction_record(e) for e in generate_transaction_events(seed=7, transaction_count=50, account_count=4)]
+        self.assertEqual(first, second)
+        self.assertEqual(len({record["transaction_id"] for record in first}), 50)
+
+    def test_insert_creates_the_table_and_writes_one_row_per_event(self):
+        events = generate_transaction_events(seed=42, transaction_count=25, account_count=5)
+        connections = []
+
+        def fake_factory(database_url):
+            connection = FakeConnection(database_url)
+            connections.append(connection)
+            return connection
+
+        inserted = insert_transaction_records(events, "postgresql://example.invalid/db", connection_factory=fake_factory)
+        self.assertEqual(inserted, 25)
+        self.assertEqual(len(connections), 1)
+        connection = connections[0]
+        self.assertTrue(any("CREATE TABLE IF NOT EXISTS transaction_records" in sql for sql in connection.executed_sql))
+        self.assertEqual(len(connection.executemany_calls), 1)
+        insert_sql, parameter_rows = connection.executemany_calls[0]
+        self.assertIn("ON CONFLICT (transaction_id) DO NOTHING", insert_sql)
+        self.assertEqual(len(parameter_rows), 25)
+        self.assertEqual(parameter_rows[0][0], "txn-" + events[0]["event_id"])
+        self.assertEqual(parameter_rows[0][1], events[0]["event_id"])
+        self.assertEqual(parameter_rows[0][2], events[0]["account_id"])
+        self.assertTrue(connection.committed)
 
 
 if __name__ == "__main__":

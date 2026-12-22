@@ -337,12 +337,21 @@ services:
     profiles: ["tools"]
 
   # On-demand: the Python load generator (demo.sh steps 3 and 5).
+  # TRANSACTION_RECORDS_DATABASE_URL makes the generator also seed one
+  # transaction_records row per generated event into the primary store
+  # database — the business ledger the reconciliation step (step 6)
+  # compares against. Without it the reconciler would find no ledger
+  # rows and report every event as missing-upstream.
   load-generator:
     build:
       context: .
       dockerfile: load_generator/Dockerfile
     environment:
       DEMO_SEED: ${DEMO_SEED:-42}
+      TRANSACTION_RECORDS_DATABASE_URL: postgresql://${POSTGRES_USERNAME:-zero_lost_events}:${POSTGRES_PASSWORD:-zero_lost_events_demo_password}@postgres-primary:5432/${PRIMARY_DATABASE_NAME:-event_store_primary}
+    depends_on:
+      postgres-primary:
+        condition: service_healthy
     volumes:
       - demo-data:/demo-data
     profiles: ["tools"]

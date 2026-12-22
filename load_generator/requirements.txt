@@ -1,4 +1,6 @@
 # Publishing to Kafka uses kafka-python-ng, the maintained fork of
-# kafka-python; it provides the `kafka` import package. Generation and
-# manifest writing use only the Python standard library.
+# kafka-python; it provides the `kafka` import package. Seeding the
+# reconciliation ledger (transaction_records) uses psycopg 3. Generation
+# and manifest writing use only the Python standard library.
 kafka-python-ng==2.2.2
+psycopg[binary]==3.3.10

@@ -72,7 +72,11 @@ of group keys to instances, then kills one instance and recomputes.
 transactions — event ID, synthetic account ID (the group key), amount,
 timestamp — and drives them through the producer path. It also writes the
 **expected-events manifest**: one JSON line per event plus a summary with
-the total and per-account counts.
+the total and per-account counts. And it seeds the business ledger the
+reconciler reads: one `transaction_records` row per event in the primary
+store database, derived deterministically from the same events (the
+Compose stack passes the database URL; re-running the same seed inserts
+nothing twice).
 
 **What to notice:**
 

@@ -4,6 +4,38 @@ All notable changes to this project are documented in this file.
 The format is based on Keep a Changelog, and this project adheres to
 Semantic Versioning.
 
+## [0.1.2] - 2026-12-22
+
+### Added
+
+- The load generator now seeds the reconciliation ledger. Alongside the
+  expected-events manifest it inserts one `transaction_records` row per
+  generated event — the same synthetic data, in the shape of
+  kafka-event-reconciliation's reference schema — into the primary store
+  database. The Compose `load-generator` service passes
+  `TRANSACTION_RECORDS_DATABASE_URL` (built from the `POSTGRES_*` /
+  `PRIMARY_DATABASE_NAME` values) and waits for `postgres-primary` to be
+  healthy; the generator's `--transaction-records-database-url` option
+  (or the environment variable) is the opt-in when running it by hand.
+  Insertion is deterministic and idempotent: transaction IDs derive from
+  the event IDs and conflicts are ignored, so re-running a seed never
+  duplicates the ledger. Previously nothing in the stack populated
+  `transaction_records`, so reconciliation (demo step 6) had no business
+  ledger to compare against.
+
+### Changed
+
+- Demo-stack alignment with the components' 0.1.2 releases:
+  kafka-idempotent-consumer 0.1.2 ships the PostgreSQL JDBC driver and
+  an executable service jar (`java -jar` starts
+  `ConsumerApplicationMain`), which is what the consumer services'
+  entrypoint runs; kafka-event-reconciliation 0.1.2 renames its inbox
+  table to `reconciliation_event_outcomes`, clearing the
+  shared-database collision with the consumer's `processed_events`
+  claim table (same name, different shape — with `CREATE TABLE IF NOT
+  EXISTS` on both sides, whichever was created first won and the other
+  component's queries failed).
+
 ## [0.1.1] - 2026-12-22
 
 ### Fixed

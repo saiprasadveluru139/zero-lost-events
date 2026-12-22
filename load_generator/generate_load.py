@@ -15,17 +15,53 @@ be reproduced and audited exactly.
 Publishing uses the ``kafka-python`` package (see requirements.txt). With
 ``--dry-run`` nothing is published; the events and the manifest are still
 written, which is how the unit tests exercise this module offline.
+
+The generator can also seed the reconciliation engine's business ledger:
+when a transaction-records database URL is supplied (the
+``--transaction-records-database-url`` option, or the
+``TRANSACTION_RECORDS_DATABASE_URL`` environment variable the Compose
+stack sets), one ``transaction_records`` row is inserted per generated
+event into the primary store database — the same synthetic data as the
+manifest, in the shape of kafka-event-reconciliation's reference schema.
+That is what gives the demo's reconciliation step a real ledger to compare
+against. Insertion is deterministic and idempotent: transaction IDs are
+derived from the event IDs, and re-running with the same seed inserts
+nothing twice.
 """
 
 import argparse
 import json
+import os
 import random
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 BASE_EVENT_TIME = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+
+# The transaction_records DDL mirrors the reference schema shipped in
+# kafka-event-reconciliation (src/main/resources/reconciliation-schema.sql),
+# so the table the generator seeds is the table the reconciler reads.
+TRANSACTION_RECORDS_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS transaction_records (
+    transaction_id   VARCHAR(200) PRIMARY KEY,
+    event_id         VARCHAR(200) NOT NULL,
+    group_key        VARCHAR(200) NOT NULL,
+    transaction_time TIMESTAMP WITH TIME ZONE,
+    amount           DECIMAL(19, 4) NOT NULL
+)
+"""
+TRANSACTION_RECORDS_INDEX_DDL = """
+CREATE INDEX IF NOT EXISTS transaction_records_window_index
+    ON transaction_records (group_key, event_id)
+"""
+TRANSACTION_RECORDS_INSERT_SQL = """
+INSERT INTO transaction_records (transaction_id, event_id, group_key, transaction_time, amount)
+VALUES (%s, %s, %s, %s, %s)
+ON CONFLICT (transaction_id) DO NOTHING
+"""
 
 
 def build_transaction_event(random_generator, event_index, seed, account_count):
@@ -76,6 +112,58 @@ def write_expected_events_manifest(transaction_events, manifest_file_path):
     return summary
 
 
+def build_transaction_record(transaction_event):
+    """Map one generated event to its transaction_records row.
+
+    The mapping is a pure function of the event, so the same seed always
+    produces the same ledger: the transaction ID is derived from the
+    event ID, the group key is the event's account, the transaction time
+    is the event time, and the amount is the event amount in dollars.
+    """
+    return {
+        "transaction_id": "txn-" + transaction_event["event_id"],
+        "event_id": transaction_event["event_id"],
+        "group_key": transaction_event["account_id"],
+        "transaction_time": datetime.strptime(
+            transaction_event["event_timestamp"], "%Y-%m-%dT%H:%M:%SZ"
+        ).replace(tzinfo=timezone.utc),
+        "amount": Decimal(transaction_event["amount_cents"]).scaleb(-2),
+    }
+
+
+def insert_transaction_records(transaction_events, database_url, connection_factory=None):
+    """Insert one transaction_records row per event; return the row count.
+
+    Creates the table first if it is missing (same DDL the reconciliation
+    engine ships), and conflicts on the derived transaction ID are
+    ignored, so re-running a seed never duplicates the ledger. The
+    connection factory is injectable so tests can run offline; by default
+    ``psycopg`` (see requirements.txt) connects with the given URL.
+    """
+    if connection_factory is None:
+        import psycopg  # imported lazily so generation/manifest runs need no dependency
+
+        connection_factory = psycopg.connect
+    transaction_records = [build_transaction_record(event) for event in transaction_events]
+    parameter_rows = [
+        (
+            record["transaction_id"],
+            record["event_id"],
+            record["group_key"],
+            record["transaction_time"],
+            record["amount"],
+        )
+        for record in transaction_records
+    ]
+    with connection_factory(database_url) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(TRANSACTION_RECORDS_TABLE_DDL)
+            cursor.execute(TRANSACTION_RECORDS_INDEX_DDL)
+            cursor.executemany(TRANSACTION_RECORDS_INSERT_SQL, parameter_rows)
+        connection.commit()
+    return len(parameter_rows)
+
+
 def publish_transaction_events(transaction_events, bootstrap_servers, topic_name, rate_per_second, progress_interval=1000):
     """Publish events to Kafka, keyed by account ID, and report progress."""
     from kafka import KafkaProducer  # imported lazily so --dry-run needs no dependency
@@ -112,6 +200,13 @@ def parse_command_line_arguments(argument_list=None):
     parser.add_argument("--topic", default="transactions", help="topic to publish to (default transactions)")
     parser.add_argument("--manifest-file-path", default="demo-data/expected-events-manifest.jsonl", help="where to write the expected-events manifest JSONL")
     parser.add_argument("--dry-run", action="store_true", help="generate and write the manifest without publishing to Kafka")
+    parser.add_argument(
+        "--transaction-records-database-url",
+        default=os.environ.get("TRANSACTION_RECORDS_DATABASE_URL", ""),
+        help="when set (or when TRANSACTION_RECORDS_DATABASE_URL is in the environment, as the Compose stack sets it), "
+        "also insert one transaction_records row per generated event into this PostgreSQL database — the ledger the "
+        "reconciliation step compares against. The URL itself is the opt-in; it applies with --dry-run too.",
+    )
     return parser.parse_args(argument_list)
 
 
@@ -125,6 +220,9 @@ def main(argument_list=None):
         return 2
     transaction_events = generate_transaction_events(arguments.seed, arguments.transactions, arguments.accounts)
     summary = write_expected_events_manifest(transaction_events, arguments.manifest_file_path)
+    if arguments.transaction_records_database_url:
+        record_count = insert_transaction_records(transaction_events, arguments.transaction_records_database_url)
+        print("transaction records: seeded %d rows into the primary store database" % record_count)
     if arguments.dry_run:
         print("dry run: generated %d events, manifest written to %s (nothing published)" % (len(transaction_events), arguments.manifest_file_path))
     else:
