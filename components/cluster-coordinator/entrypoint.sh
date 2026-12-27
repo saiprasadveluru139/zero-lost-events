@@ -20,4 +20,6 @@ if [ -z "$APPLICATION_JAR" ]; then
   exit 1
 fi
 echo "starting component jar: $APPLICATION_JAR"
-exec java ${JAVA_OPTIONS:-} -jar "$APPLICATION_JAR"
+# The core jar is a plain library jar (no Main-Class manifest, JDK-only
+# dependencies), so run the demo main class off the classpath.
+exec java ${JAVA_OPTIONS:-} -cp "$APPLICATION_JAR" clustercoordinator.demo.CoordinatorDemoApplication

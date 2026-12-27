@@ -10,6 +10,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT / "load_generator"))
 
 from generate_load import (  # noqa: E402
+    build_event_store_record,
+    build_kafka_headers,
     build_transaction_record,
     count_events_per_account,
     generate_transaction_events,
@@ -152,14 +154,40 @@ class TransactionRecordTests(unittest.TestCase):
         self.assertEqual(len(connections), 1)
         connection = connections[0]
         self.assertTrue(any("CREATE TABLE IF NOT EXISTS transaction_records" in sql for sql in connection.executed_sql))
-        self.assertEqual(len(connection.executemany_calls), 1)
+        self.assertTrue(any("CREATE TABLE IF NOT EXISTS event_store" in sql for sql in connection.executed_sql))
+        self.assertEqual(len(connection.executemany_calls), 2)
         insert_sql, parameter_rows = connection.executemany_calls[0]
         self.assertIn("ON CONFLICT (transaction_id) DO NOTHING", insert_sql)
         self.assertEqual(len(parameter_rows), 25)
         self.assertEqual(parameter_rows[0][0], "txn-" + events[0]["event_id"])
         self.assertEqual(parameter_rows[0][1], events[0]["event_id"])
         self.assertEqual(parameter_rows[0][2], events[0]["account_id"])
+        event_store_sql, event_store_rows = connection.executemany_calls[1]
+        self.assertIn("INSERT INTO event_store", event_store_sql)
+        self.assertIn("ON CONFLICT (event_id) DO NOTHING", event_store_sql)
+        self.assertEqual(len(event_store_rows), 25)
+        self.assertEqual(event_store_rows[0][0], events[0]["event_id"])
+        self.assertEqual(event_store_rows[0][1], "transactions")
+        self.assertEqual(event_store_rows[0][2], events[0]["account_id"])
+        self.assertEqual(event_store_rows[0][6], "SENT_SUCCESS")
         self.assertTrue(connection.committed)
+
+    def test_event_store_record_matches_the_ledger_mapping(self):
+        events = generate_transaction_events(seed=42, transaction_count=10, account_count=5)
+        for event in events:
+            stored = build_event_store_record(event, "transactions")
+            ledger = build_transaction_record(event)
+            self.assertEqual(stored["event_id"], event["event_id"])
+            self.assertEqual(stored["group_key"], ledger["group_key"])
+            self.assertEqual(stored["event_time"], ledger["transaction_time"])
+            self.assertEqual(stored["amount"], ledger["amount"])
+            self.assertEqual(stored["delivery_status"], "SENT_SUCCESS")
+
+    def test_published_records_carry_the_event_id_header(self):
+        # The idempotent consumer rejects records without an event-id header.
+        events = generate_transaction_events(seed=42, transaction_count=3, account_count=2)
+        for event in events:
+            self.assertEqual(build_kafka_headers(event), [("event-id", event["event_id"].encode("utf-8"))])
 
 
 if __name__ == "__main__":

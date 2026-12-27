@@ -70,13 +70,21 @@ of group keys to instances, then kills one instance and recomputes.
 
 **What happens:** the load generator produces the run's synthetic
 transactions — event ID, synthetic account ID (the group key), amount,
-timestamp — and drives them through the producer path. It also writes the
-**expected-events manifest**: one JSON line per event plus a summary with
-the total and per-account counts. And it seeds the business ledger the
-reconciler reads: one `transaction_records` row per event in the primary
-store database, derived deterministically from the same events (the
-Compose stack passes the database URL; re-running the same seed inserts
-nothing twice).
+timestamp — and publishes them to the primary cluster's `transactions`
+topic, keyed by account, with the event ID in the `event-id` header the
+idempotent consumer reads. It also writes the **expected-events
+manifest**: one JSON line per event plus a summary with the total and
+per-account counts. And it seeds the two producer-side tables the
+reconciler reads, in the primary store database: one
+`transaction_records` row (the business ledger) and one `event_store`
+row (the stored/sent record) per event, derived deterministically from
+the same events (the Compose stack passes the database URL; re-running
+the same seed inserts nothing twice). Say this plainly if asked: in the
+Docker stack the generator publishes straight to Kafka, so those two
+tables are seeded fixture data for the stored/sent side — the consumer
+outcomes they are reconciled against in step 6 are written by the real
+consumers applying the real Kafka records, and the store-and-forward
+service runs its forwarder loop alongside (step 5).
 
 **What to notice:**
 
@@ -92,8 +100,10 @@ nothing twice).
 
 ## Step 4 — Consumption and the observability summary
 
-**What happens:** the script waits for consumer lag on both clusters to
-settle, then prints the observability summary: event-store depth and
+**What happens:** the script waits for profile A to settle — its
+consumer-group lag on the primary cluster at zero and at least the run's
+event count in consumer-written outcome rows in the primary store —
+then prints the observability summary: event-store depth and
 per-status counts, replay backlog (SENT_FAILED rows), applied counts
 from the stores, consumer lag per profile, and topic end offsets on both
 clusters.
@@ -143,7 +153,11 @@ prints the observability summary again so you can watch the store drain.
 ## Step 6 — Reconciliation and the verdict
 
 **What happens:** the reconciliation component runs for the demo window
-and prints its outcome counts and a window event. The script then feeds
+(derived from the seeded `event_store` span for the stream) and prints
+its outcome counts and a window event. Before it runs, the script clears
+the demo database's window-state rows, so re-running the demo with the
+same seed re-judges the same window fresh instead of hitting the
+engine's already-reconciled-clean no-op. The script then feeds
 that output and the load generator's manifest to
 `tools/compute_verdict.py`, which prints:
 

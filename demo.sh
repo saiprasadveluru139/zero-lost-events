@@ -130,22 +130,34 @@ copy_from_demo_data_volume /demo-data/expected-events-manifest.jsonl.summary.jso
 
 # ---------------------------------------------------------------- step 4
 banner 4 "Consumers apply effects; observability summary"
-echo "Waiting for consumer lag to settle before reading the dashboard..."
+echo "Waiting for profile A to apply the run before reading the dashboard..."
+echo "(Gate: profile A's consumer-group lag on the primary cluster is zero"
+echo "with the group actually present, and the primary store holds at least"
+echo "$SCALE consumer-written outcome rows. MirrorMaker's internal consumer"
+echo "groups are deliberately not counted: their heartbeat/checkpoint lag"
+echo "need never sit at exactly zero, so counting them would stall here.)"
 LAG_WAIT_BUDGET_SECONDS=$((300 + SCALE / 100))
 elapsed=0
+gate_passed=0
 while [ "$elapsed" -lt "$LAG_WAIT_BUDGET_SECONDS" ]; do
-  total_lag=0
-  for cluster_service in kafka-primary kafka-secondary; do
-    group_lag="$($COMPOSE exec -T "$cluster_service" /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --all-groups 2>/dev/null | awk 'NR>1 && $6 ~ /^[0-9]+$/ {sum += $6} END {print sum + 0}')"
-    total_lag=$((total_lag + group_lag))
-  done
-  echo "total consumer lag across both clusters: $total_lag"
-  if [ "$total_lag" -eq 0 ]; then
+  # Columns: GROUP TOPIC PARTITION CURRENT-OFFSET LOG-END-OFFSET LAG ...
+  lag_and_rows="$($COMPOSE exec -T kafka-primary /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:9092 --describe --group orders-consumer-group 2>/dev/null | awk '$1 == "orders-consumer-group" && $6 ~ /^[0-9]+$/ {sum += $6; rows += 1} END {print (sum + 0) " " (rows + 0)}' || echo "0 0")"
+  profile_a_lag="${lag_and_rows%% *}"
+  profile_a_rows="${lag_and_rows##* }"
+  outcome_count="$($COMPOSE exec -T postgres-primary psql -U "${POSTGRES_USERNAME:-zero_lost_events}" -d "${PRIMARY_DATABASE_NAME:-event_store_primary}" -Atc "SELECT count(*) FROM reconciliation_event_outcomes" 2>/dev/null || echo 0)"
+  case "$outcome_count" in ''|*[!0-9]*) outcome_count=0 ;; esac
+  echo "profile A lag: $profile_a_lag (partitions reporting: $profile_a_rows); outcome rows in primary store: $outcome_count / $SCALE"
+  if [ "$profile_a_rows" -gt 0 ] && [ "$profile_a_lag" -eq 0 ] && [ "$outcome_count" -ge "$SCALE" ]; then
+    gate_passed=1
     break
   fi
   sleep 10
   elapsed=$((elapsed + 10))
 done
+if [ "$gate_passed" -ne 1 ]; then
+  echo "warning: profile A did not settle within ${LAG_WAIT_BUDGET_SECONDS}s — continuing anyway;" >&2
+  echo "warning: check '$COMPOSE logs idempotent-consumer-profile-a' before trusting step 6." >&2
+fi
 tools/print_observability_summary.sh "$COMPOSE"
 
 # ---------------------------------------------------------------- step 5
@@ -184,6 +196,14 @@ echo "Reconciliation compares what was stored/sent against what was"
 echo "consumed for the window, and prints outcome counts plus a window"
 echo "event. The verdict below is computed from that output and the load"
 echo "generator's manifest — never hard-coded."
+# Re-running the demo with the same seed derives the same window, and a
+# window that already reconciled clean is a no-op in the engine (it
+# prints no counts, so no verdict could be computed). The demo owns this
+# database, so clear the window-state rows first and let the engine
+# judge the window fresh against the current data. The persisted
+# outcome row is upserted by the engine, so nothing else needs clearing.
+$COMPOSE exec -T postgres-primary psql -U "${POSTGRES_USERNAME:-zero_lost_events}" -d "${PRIMARY_DATABASE_NAME:-event_store_primary}" -Atc \
+  "DO \$\$ BEGIN IF to_regclass('public.reconciliation_windows') IS NOT NULL THEN DELETE FROM reconciliation_windows; END IF; END \$\$;" >/dev/null 2>&1 || true
 $COMPOSE run --rm event-reconciliation 2>&1 | tee "$HOST_DEMO_DATA_DIRECTORY/reconciliation-output.txt"
 copy_from_demo_data_volume /demo-data/reconciliation-exceptions.json "$HOST_DEMO_DATA_DIRECTORY/reconciliation-exceptions.json" || true
 VERDICT_EXIT_CODE=0

@@ -16,17 +16,27 @@ Publishing uses the ``kafka-python`` package (see requirements.txt). With
 ``--dry-run`` nothing is published; the events and the manifest are still
 written, which is how the unit tests exercise this module offline.
 
-The generator can also seed the reconciliation engine's business ledger:
-when a transaction-records database URL is supplied (the
-``--transaction-records-database-url`` option, or the
+The generator can also seed the two producer-side tables the
+reconciliation engine reads: when a transaction-records database URL is
+supplied (the ``--transaction-records-database-url`` option, or the
 ``TRANSACTION_RECORDS_DATABASE_URL`` environment variable the Compose
-stack sets), one ``transaction_records`` row is inserted per generated
-event into the primary store database — the same synthetic data as the
-manifest, in the shape of kafka-event-reconciliation's reference schema.
-That is what gives the demo's reconciliation step a real ledger to compare
-against. Insertion is deterministic and idempotent: transaction IDs are
-derived from the event IDs, and re-running with the same seed inserts
-nothing twice.
+stack sets), one ``transaction_records`` row (the business ledger) and
+one ``event_store`` row (the producer-side stored/sent record, delivery
+status SENT_SUCCESS) are inserted per generated event into the primary
+store database — the same synthetic data as the manifest, in the shape
+of kafka-event-reconciliation's reference schema. The engine derives its
+window from ``event_store`` and compares it against the ledger and the
+consumer-written outcomes, so both seed tables must exist for the demo's
+reconciliation step to have anything to reconcile. (In the demo stack the
+generator publishes straight to Kafka, so these rows are seeded fixture
+data representing the stored/sent side; the consumer outcomes they are
+checked against are written by the real consumers.) Insertion is
+deterministic and idempotent: IDs are derived from the event IDs, and
+re-running with the same seed inserts nothing twice.
+
+Published records carry the event ID in the ``event-id`` header — the
+header the idempotent consumer's key strategy reads — as well as in the
+JSON payload and the manifest.
 """
 
 import argparse
@@ -61,6 +71,31 @@ TRANSACTION_RECORDS_INSERT_SQL = """
 INSERT INTO transaction_records (transaction_id, event_id, group_key, transaction_time, amount)
 VALUES (%s, %s, %s, %s, %s)
 ON CONFLICT (transaction_id) DO NOTHING
+"""
+
+# The event_store DDL likewise mirrors the reference schema: this is the
+# producer-side table the reconciliation engine derives its window from
+# (stream name + event time span) and reads as the stored/sent side of
+# the comparison. Without rows here the engine finds no window at all.
+EVENT_STORE_TABLE_DDL = """
+CREATE TABLE IF NOT EXISTS event_store (
+    event_id        VARCHAR(200) PRIMARY KEY,
+    stream_name     VARCHAR(200) NOT NULL,
+    group_key       VARCHAR(200) NOT NULL,
+    event_time      TIMESTAMP WITH TIME ZONE NOT NULL,
+    event_type      VARCHAR(100) NOT NULL,
+    amount          DECIMAL(19, 4) NOT NULL,
+    delivery_status VARCHAR(30) NOT NULL
+)
+"""
+EVENT_STORE_INDEX_DDL = """
+CREATE INDEX IF NOT EXISTS event_store_window_index
+    ON event_store (stream_name, event_time, group_key, event_id)
+"""
+EVENT_STORE_INSERT_SQL = """
+INSERT INTO event_store (event_id, stream_name, group_key, event_time, event_type, amount, delivery_status)
+VALUES (%s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (event_id) DO NOTHING
 """
 
 
@@ -131,14 +166,36 @@ def build_transaction_record(transaction_event):
     }
 
 
-def insert_transaction_records(transaction_events, database_url, connection_factory=None):
-    """Insert one transaction_records row per event; return the row count.
+def build_event_store_record(transaction_event, stream_name):
+    """Map one generated event to its event_store row.
 
-    Creates the table first if it is missing (same DDL the reconciliation
-    engine ships), and conflicts on the derived transaction ID are
-    ignored, so re-running a seed never duplicates the ledger. The
-    connection factory is injectable so tests can run offline; by default
-    ``psycopg`` (see requirements.txt) connects with the given URL.
+    Same deterministic mapping as the ledger row: group key is the
+    account, event time and amount match the manifest event, and the
+    delivery status is SENT_SUCCESS — the generator publishes every
+    event it seeds, and the reconciliation eligibility check defers a
+    window that still holds NEW (in-flight) rows.
+    """
+    record = build_transaction_record(transaction_event)
+    return {
+        "event_id": record["event_id"],
+        "stream_name": stream_name,
+        "group_key": record["group_key"],
+        "event_time": record["transaction_time"],
+        "event_type": "TRANSACTION",
+        "amount": record["amount"],
+        "delivery_status": "SENT_SUCCESS",
+    }
+
+
+def insert_transaction_records(transaction_events, database_url, connection_factory=None, stream_name="transactions"):
+    """Insert one ledger row and one event_store row per event.
+
+    Returns the per-table row count. Creates both tables first if they
+    are missing (same DDL the reconciliation engine ships), and conflicts
+    on the derived IDs are ignored, so re-running a seed never duplicates
+    either table. The connection factory is injectable so tests can run
+    offline; by default ``psycopg`` (see requirements.txt) connects with
+    the given URL.
     """
     if connection_factory is None:
         import psycopg  # imported lazily so generation/manifest runs need no dependency
@@ -155,13 +212,39 @@ def insert_transaction_records(transaction_events, database_url, connection_fact
         )
         for record in transaction_records
     ]
+    event_store_rows = [
+        (
+            record["event_id"],
+            record["stream_name"],
+            record["group_key"],
+            record["event_time"],
+            record["event_type"],
+            record["amount"],
+            record["delivery_status"],
+        )
+        for record in (build_event_store_record(event, stream_name) for event in transaction_events)
+    ]
     with connection_factory(database_url) as connection:
         with connection.cursor() as cursor:
             cursor.execute(TRANSACTION_RECORDS_TABLE_DDL)
             cursor.execute(TRANSACTION_RECORDS_INDEX_DDL)
+            cursor.execute(EVENT_STORE_TABLE_DDL)
+            cursor.execute(EVENT_STORE_INDEX_DDL)
             cursor.executemany(TRANSACTION_RECORDS_INSERT_SQL, parameter_rows)
+            cursor.executemany(EVENT_STORE_INSERT_SQL, event_store_rows)
         connection.commit()
     return len(parameter_rows)
+
+
+def build_kafka_headers(transaction_event):
+    """Headers for one published record.
+
+    The idempotent consumer extracts its idempotency key from the
+    ``event-id`` header (its ProducerEventIdHeaderKeyStrategy) and
+    rejects a record without one, so every published event must carry
+    it; the same ID is also in the payload and the manifest.
+    """
+    return [("event-id", transaction_event["event_id"].encode("utf-8"))]
 
 
 def publish_transaction_events(transaction_events, bootstrap_servers, topic_name, rate_per_second, progress_interval=1000):
@@ -178,7 +261,7 @@ def publish_transaction_events(transaction_events, bootstrap_servers, topic_name
     published_count = 0
     try:
         for event in transaction_events:
-            producer.send(topic_name, key=event["account_id"], value=event)
+            producer.send(topic_name, key=event["account_id"], value=event, headers=build_kafka_headers(event))
             published_count += 1
             if rate_per_second and rate_per_second > 0:
                 time.sleep(1.0 / rate_per_second)
@@ -204,8 +287,9 @@ def parse_command_line_arguments(argument_list=None):
         "--transaction-records-database-url",
         default=os.environ.get("TRANSACTION_RECORDS_DATABASE_URL", ""),
         help="when set (or when TRANSACTION_RECORDS_DATABASE_URL is in the environment, as the Compose stack sets it), "
-        "also insert one transaction_records row per generated event into this PostgreSQL database — the ledger the "
-        "reconciliation step compares against. The URL itself is the opt-in; it applies with --dry-run too.",
+        "also insert one transaction_records row and one event_store row per generated event into this PostgreSQL "
+        "database — the ledger and stored/sent side the reconciliation step compares against. The URL itself is "
+        "the opt-in; it applies with --dry-run too.",
     )
     return parser.parse_args(argument_list)
 
@@ -221,8 +305,10 @@ def main(argument_list=None):
     transaction_events = generate_transaction_events(arguments.seed, arguments.transactions, arguments.accounts)
     summary = write_expected_events_manifest(transaction_events, arguments.manifest_file_path)
     if arguments.transaction_records_database_url:
-        record_count = insert_transaction_records(transaction_events, arguments.transaction_records_database_url)
-        print("transaction records: seeded %d rows into the primary store database" % record_count)
+        record_count = insert_transaction_records(
+            transaction_events, arguments.transaction_records_database_url, stream_name=arguments.topic
+        )
+        print("transaction records + event store: seeded %d rows each into the primary store database" % record_count)
     if arguments.dry_run:
         print("dry run: generated %d events, manifest written to %s (nothing published)" % (len(transaction_events), arguments.manifest_file_path))
     else:

@@ -13,7 +13,9 @@ RUN mvn -q -DskipTests package
 
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-COPY --from=build /build/component/target/*.jar /app/
+# The coordinator is a multi-module build (packaging=pom at the root),
+# so the runnable core jar lives under core/target, not target/.
+COPY --from=build /build/component/core/target/*.jar /app/
 COPY components/cluster-coordinator/entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 ENTRYPOINT ["/app/entrypoint.sh"]
